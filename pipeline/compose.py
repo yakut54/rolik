@@ -10,7 +10,7 @@
 import os
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from .common import (ASSETS, GOLD, INK, MUTED, WHITE, Layer, blit, clamp01,
                      ease_out, font, load_photo, text_layer, text_width, wrap)
@@ -24,7 +24,6 @@ END_ANIM, END_RISE = 0.45, 28
 FADE_OUT = 0.4
 
 NAVY_TOP, NAVY_BOTTOM = (13, 24, 50), (7, 10, 20)
-DIM = (112, 124, 148)
 
 
 def _geometry(key):
@@ -60,6 +59,16 @@ def _gradient(w, h, glow=None, seed=5):
         arr += np.array(GOLD, np.float32) * (np.clip(1 - d, 0, 1) ** 2 * strength)[..., None]
     arr += np.random.default_rng(seed).integers(-2, 3, (h, w, 1), dtype=np.int16)
     return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
+def _endcard_bg(key, path, W, H, glow):
+    """Фон концовки: фото под тёмной вуалью — фактура цеха читается, текст поверх остаётся контрастным.
+    Нижняя треть дополнительно притемнена: там мелкий текст, а у фото в этом месте блики пола."""
+    img = load_photo(path, W / H, W).filter(ImageFilter.GaussianBlur(W // 300))
+    bg = np.asarray(Image.blend(img, _gradient(W, H, glow), 0.68), np.float32)
+    y = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+    bg *= 1 - 0.5 * np.clip((y - 0.55) / 0.45, 0, 1) ** 1.6
+    return Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8))
 
 
 def _badge(text, size):
@@ -130,7 +139,7 @@ def _endcard(g, brand, W):
         add(brand["address_lines"], "regular", 38, 642, 150, INK, 0.55)
         add([brand["hours"]], "regular", 30, 706, 150, MUTED, 0.65)
         add([brand["hours_note"]], "bold", 30, 754, 150, GOLD, 0.75)
-        add([brand["brands_line"]], "regular", 26, 860, 152, DIM, 1.00, tracking=2)
+        add([brand["brands_line"]], "regular", 26, 860, 152, MUTED, 1.00, tracking=2)
         add([brand["call_label"]], "bold", 26, 572, 1170, GOLD, 0.60, tracking=4)
         add(brand["phones"], "bold", 62, 616, 1170, WHITE, 0.70, line_h=84)
         add([brand["slogan"]], "regular", 26, 806, 1170, INK, 1.10)
@@ -147,7 +156,7 @@ def _endcard(g, brand, W):
         add([brand["call_label"]], "bold", 28, 1015, 0, GOLD, 0.85, tracking=4)
         add(brand["phones"], "bold", 64, 1063, 0, WHITE, 0.95, line_h=88)
         add([brand["slogan"]], "regular", 32, 1237, 0, INK, 1.15)
-        add([brand["brands_line"]], "regular", 26, 1305, 0, DIM, 1.30, tracking=2)
+        add([brand["brands_line"]], "regular", 26, 1305, 0, MUTED, 1.30, tracking=2)
     return items
 
 
@@ -194,7 +203,10 @@ class Layout:
             self.bg.paste(mark, ((self.W - mark.width) // 2, 1600), mark)
         self.scenes = [_SceneArt(g, a["scene"], i, self.W) for i, a in enumerate(tl.scenes)]
         self.end_items = _endcard(g, cfg["brand"], self.W)
-        self.end_bg = _gradient(self.W, self.H, (1330, 300, 950, 0.10) if key == "h" else (540, 700, 1100, 0.08))
+        glow = (1330, 300, 950, 0.10) if key == "h" else (540, 700, 1100, 0.08)
+        photo = cfg["brand"].get("endcard_photo")
+        self.end_bg = (_endcard_bg(key, os.path.join(ASSETS, "photos", photo), self.W, self.H, glow)
+                       if photo else _gradient(self.W, self.H, glow))
         self.end_hold = self._end_frame(99)
 
     # ------------------------------------------------------------- части кадра

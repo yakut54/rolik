@@ -8,9 +8,9 @@
   },
 
   "music": {
-    "file": "assets/music/zvukogram_myagkiy_rok_95bpm.mp3",
-    "bpm": 95,
-    "beat_offset": 0.0,
+    "file": "assets/music/audio2.mp3",
+    "bpm": 95.65,
+    "beat_offset": 0.077,
     "level_db": -7,
     "duck_db": 12,
     "sfx": true
@@ -38,7 +38,8 @@
     "call_label": "ЗВОНИТЕ",
     "phones": ["+7 (914) 437-25-14", "+7 (914) 496-58-88"],
     "slogan": "Ваша техника — в надёжных руках!",
-    "brands_line": "SITRAK   ·   HOWO   ·   АВТОБУСЫ"
+    "brands_line": "SITRAK   ·   HOWO   ·   АВТОБУСЫ",
+    "endcard_photo": "endcard.jpg"
   },
 
   "scenes": [
