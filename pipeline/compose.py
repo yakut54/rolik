@@ -12,7 +12,8 @@ import os
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from .common import (ASSETS, GOLD, INK, MUTED, WHITE, Layer, blit, clamp01,
+from . import video
+from .common import (ASSETS, GOLD, INK, MUTED, ROOT, WHITE, Layer, blit, clamp01,
                      ease_out, font, load_photo, text_layer, text_width, wrap)
 
 ZOOM = 1.08            # наезд камеры за сцену
@@ -228,21 +229,51 @@ def _endcard(g, brand, W):
     return items
 
 
+def _lift(img, k=1.0):
+    """Осветление середины с сохранением чёрного и белого: k>1 — ярче.
+    Одна и та же LUT на каждый кадр сцены, поэтому у видео нет мерцания."""
+    if not k or k == 1.0:
+        return img
+    return img.point([round(255.0 * (i / 255.0) ** (1.0 / k)) for i in range(256)] * 3)
+
+
 class _SceneArt:
-    """Всё заранее подготовленное для одной сцены: фото в рабочем разрешении и слои текста."""
+    """Всё заранее подготовленное для одной сцены: фото или клип в рабочем
+    разрешении и слои текста. Сцена имеет либо «photo», либо «video»."""
 
     def __init__(self, g, scene, index, W):
         wx, wy, ww, wh = g["win"]
         self.win = (wx, wy)
         self.size = (ww, wh)
-        self.work = _cool(load_photo(os.path.join(ASSETS, "photos", scene["photo"]), ww / wh,
-                                     round(ww * ZOOM), scene.get("center")))
         self.focus = scene.get("focus", (0.5, 0.5))
         self.push_in = index % 2 == 0
+        self.lift = scene.get("lift", 1.0)
+        if "video" in scene:
+            self.video = video.load(os.path.join(ROOT, scene["video"]))
+            self.work = None
+            self.center = scene.get("center", (0.5, 0.5))
+        else:
+            self.video = None
+            self.work = _cool(_lift(load_photo(os.path.join(ASSETS, "photos", scene["photo"]),
+                                               ww / wh, round(ww * ZOOM), scene.get("center")),
+                                    self.lift))
         self.text, self.kinds = _scene_layers(g, scene, index == 0, W)
 
     def photo(self, u):
-        """Кадр окна на момент u (0..1) — наезд на точку focus (или отъезд) и лёгкий панорамный дрейф."""
+        """Кадр окна на момент u (0..1). Фото: наезд на точку focus (или отъезд)
+        и лёгкий панорамный дрейф. Видео: клип растянут на всю сцену, без наезда —
+        у живой съёмки есть собственное движение, вторая камера его укачивает."""
+        if self.video is not None:
+            fps, w, h, frames = self.video
+            img = video.frame(self.video, clamp01(u) * (len(frames) - 1) / fps)
+            ww, wh = self.size
+            cw, ch = min(w, h * ww / wh), min(w, h * ww / wh) * wh / ww
+            cx, cy = self.center
+            x0 = min(max(cx * w - cw / 2, 0.0), w - cw)
+            y0 = min(max(cy * h - ch / 2, 0.0), h - ch)
+            img = img.resize((ww, wh), Image.Resampling.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
+            img = img.filter(ImageFilter.UnsharpMask(radius=1.4, percent=55, threshold=3))
+            return _cool(_lift(img, self.lift))
         z = 1 + (ZOOM - 1) * (u if self.push_in else 1 - u)
         wk, hk = self.work.size
         cw, ch = wk / z, hk / z

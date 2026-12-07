@@ -13,3 +13,7 @@ __pycache__/
 # Служебное Windows
 Thumbs.db
 Desktop.ini
+
+# Исходники от заказчика и черновики — вне истории git
+new-source/
+rules.txt
