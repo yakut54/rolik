@@ -21,7 +21,6 @@ END_XF = 0.5           # растворение в концовку, с
 TEXT_IN, TEXT_IN_DUR, TEXT_RISE = 0.10, 0.40, 40
 TEXT_STAGGER = 0.10    # каскад блока: каждый элемент стартует чуть позже предыдущего, с
 TEXT_DRIFT = 26        # выезд заголовка к месту, px
-SCAN, SCAN_TRAIL = 0.35, 46   # луч сканирования на входе сцены: длительность, с; шлейф, px
 DRIFT = 0.012          # лёгкий панорамный сдвиг камеры за сцену
 TEXT_OUT_PRE, TEXT_OUT_DUR = 0.20, 0.18
 END_ANIM, END_RISE = 0.45, 28
@@ -115,14 +114,6 @@ def _edges_overlay(w, h, reach=90, peak=55):
     m = np.maximum(1 - mx[None, :], 1 - my[:, None])
     a = np.round(peak * m ** 1.4).astype(np.uint8)
     return Image.new("RGB", (w, h), 0), Image.fromarray(a, "L")
-
-
-def _scan_strip(h, trail=SCAN_TRAIL):
-    """Луч сканирования: яркая голова и мягкий шлейф, «прочитывает» кадр после склейки."""
-    j = np.arange(trail, dtype=np.float32)
-    a = np.where(j < 2, 118.0, 82.0 * (1 - j / trail) ** 1.8)
-    return (Image.new("RGB", (trail, h), (235, 242, 255)),
-            Image.fromarray(np.tile(a.astype(np.uint8), (h, 1)), "L"))
 
 
 def _vignette(W, H, strength=0.13):
@@ -282,7 +273,6 @@ class Layout:
             self.bg.paste(mark, ((self.W - mark.width) // 2, 1600), mark)
         self._edges = _edges_overlay(ww, wh)
         self._marks = _corner_marks(ww, wh) if key == "h" else None
-        self._scan = _scan_strip(wh)
         self._vig = _vignette(self.W, self.H)
         self.scenes = [_SceneArt(g, a["scene"], i, self.W) for i, a in enumerate(tl.scenes)]
         self.end_items = _endcard(g, cfg["brand"], self.W)
@@ -319,9 +309,6 @@ class Layout:
         end = self.tl.endcard_start
         blit(canvas, self.badge, ease_out((t - 0.30) / 0.5) * (1 - ease_out((t - end + 0.45) / 0.30)))
         local = t - st["start"]
-        if local < SCAN:                     # луч сканирования проводит смену кадра
-            lead = art.win[0] + (local / SCAN) * (art.size[0] + self._scan[0].width)
-            canvas.paste(self._scan[0], (int(round(lead)) - self._scan[0].width, art.win[1]), self._scan[1])
         base, dur = (0.04, 0.30) if i == 0 else (TEXT_IN, TEXT_IN_DUR)
         out = ease_out((local - st["dur"] + TEXT_OUT_PRE) / TEXT_OUT_DUR)
         if out < 1:
