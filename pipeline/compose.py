@@ -39,7 +39,7 @@ def _geometry(key):
             text_x=1100, text_w=730, align="left", block_cy=592, zone_h=700,
             title_sizes=(104, 96, 88, 80, 72, 64, 56, 48), title_lines=3,
             hook_sizes=(150, 136, 124, 112, 100, 92, 84),
-            lh=1.10, kicker=88, gap1=30, gap2=24, sub=38, sub_lines=2,
+            lh=1.10, kicker=0, gap1=30, gap2=24, sub=38, sub_lines=2,
         )
     return dict(
         win=(0, 0, 1080, 840), badge_size=26,
@@ -47,7 +47,7 @@ def _geometry(key):
         text_x=0, text_w=940, align="center", block_top=962, block_bottom=1436,
         title_sizes=(120, 112, 104, 96, 88, 80, 72, 64), title_lines=3,
         hook_sizes=(168, 156, 144, 132, 120, 108, 96),
-        lh=1.08, kicker=88, gap1=22, gap2=22, sub=46, sub_lines=1,
+        lh=1.08, kicker=0, gap1=22, gap2=22, sub=46, sub_lines=1,
     )
 
 
@@ -73,39 +73,6 @@ def _endcard_bg(key, path, W, H, glow):
     y = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
     bg *= 1 - 0.5 * np.clip((y - 0.55) / 0.45, 0, 1) ** 1.6
     return Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8))
-
-
-def _grid_overlay(W, H, step=90, alpha=13):
-    """Едва заметная инженерная сетка: панель выглядит спроектированной, а не однотонной."""
-    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov)
-    for x in range(step, W, step):
-        d.line([(x, 0), (x, H)], fill=(198, 218, 255, alpha))
-    for y in range(step, H, step):
-        d.line([(0, y), (W, y)], fill=(198, 218, 255, alpha))
-    return ov
-
-
-def _corner_marks(w, h, arm=34, thick=3, alpha=205):
-    """Уголки-визир поверх фото, как в видоискателе техники.
-    Только для 16:9: в вертикали фото снизу ограничено золотой чертой-разделителем,
-    и уголки слипаются с ней; верх вертикали перекрыт интерфейсом приложений."""
-    ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov)
-    c = (*GOLD, alpha)
-
-    def seg(x0, y0, x1, y1):
-        d.rectangle([min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)], fill=c)
-
-    seg(0, 0, arm, thick - 1)
-    seg(0, 0, thick - 1, arm)
-    seg(w - arm, 0, w - 1, thick - 1)
-    seg(w - thick, 0, w - 1, arm)
-    seg(0, h - thick, arm, h - 1)
-    seg(0, h - arm, thick - 1, h - 1)
-    seg(w - arm, h - thick, w - 1, h - 1)
-    seg(w - thick, h - arm, w - 1, h - 1)
-    return ov, ov.getchannel("A")
 
 
 def _edges_overlay(w, h, reach=90, peak=55):
@@ -159,14 +126,18 @@ def _fit(text, kind, sizes, max_w, max_lines, max_h, lh, tracking=0):
 
 
 def _scene_layers(g, scene, first, W):
-    """Блок сцены: акцентная черта, заголовок, подзаголовок — крупно, но строго внутри своей зоны.
-    Возвращает (слои, типы) — тип задаёт анимацию: черта вырастает вширь, текст приходит каскадом."""
+    """Блок сцены: заголовок и необязательный подзаголовок — крупно, внутри своей зоны.
+    Возвращает (слои, типы) — тип задаёт анимацию: текст приходит каскадом.
+    Золота здесь нет: акцентный цвет живёт на плашке и концовке, кадр дышит."""
     tw = g["text_w"]
     zone = g["zone_h"] if "zone_h" in g else g["block_bottom"] - g["block_top"]
-    sub_size, sub_lines = _fit(scene["subtitle"], "regular", (g["sub"], g["sub"] - 4, g["sub"] - 8),
-                               tw, g["sub_lines"], 10 ** 6, 1.3)
-    sub_h = len(sub_lines) * round(sub_size * 1.3)
-    fixed = sub_h + g["gap2"] + (8 + g["gap1"] if g["kicker"] else 0)
+    sub_h = 0
+    sub_size = sub_lines = None
+    if scene.get("subtitle"):
+        sub_size, sub_lines = _fit(scene["subtitle"], "regular", (g["sub"], g["sub"] - 4, g["sub"] - 8),
+                                   tw, g["sub_lines"], 10 ** 6, 1.3)
+        sub_h = len(sub_lines) * round(sub_size * 1.3)
+    fixed = sub_h + (g["gap2"] if sub_h else 0) + (8 + g["gap1"] if g["kicker"] else 0)
     size, lines = _fit(scene["title"], "display", g["hook_sizes"] if first else g["title_sizes"],
                        tw, g["title_lines"], zone - fixed, g["lh"], 2)
     total = fixed + len(lines) * round(size * g["lh"])
@@ -177,12 +148,11 @@ def _scene_layers(g, scene, first, W):
     items = []
     if g["kicker"]:
         items.append((Image.new("RGBA", (g["kicker"], 8), (*GOLD, 255)), g["gap1"], "bar"))
-    items += [
-        (text_layer(lines, "display", size, GOLD if first else WHITE, round(size * g["lh"]), 2, g["align"]),
-         g["gap2"], "text"),
-        (text_layer(sub_lines, "regular", sub_size, INK if first else MUTED, round(sub_size * 1.3), 0, g["align"]),
-         0, "text"),
-    ]
+    items.append((text_layer(lines, "display", size, WHITE, round(size * g["lh"]), 2, g["align"]),
+                  0, "text"))
+    if sub_lines:
+        items.append((text_layer(sub_lines, "regular", sub_size, MUTED, round(sub_size * 1.3), 0, g["align"]),
+                      0, "text"))
     out = []
     for img, gap, _kind in items:
         out.append(Layer(img, g["text_x"] if g["align"] == "left" else (W - img.width) / 2, y))
@@ -293,17 +263,12 @@ class Layout:
         self.W, self.H = (1920, 1080) if key == "h" else (1080, 1920)
         g = self.g = _geometry(key)
         wx, wy, ww, wh = g["win"]
-        self.bg = Image.alpha_composite(_gradient(self.W, self.H).convert("RGBA"),
-                                        _grid_overlay(self.W, self.H)).convert("RGB")
+        self.bg = _gradient(self.W, self.H).convert("RGB")
         draw = ImageDraw.Draw(self.bg)
         draw.rectangle([wx, wy + wh, wx + ww, wy + wh + 3] if key == "v" else [wx + ww, wy, wx + ww + 3, wy + wh], fill=GOLD)
         badge = _badge(cfg["brand"]["badge"], g["badge_size"])
         self.badge = Layer(badge, *g["badge"](badge.width))
-        if key == "v":  # водяной знак в зоне, которую перекрывает интерфейс приложений
-            mark = text_layer([cfg["brand"]["name"]], "display", 300, (*GOLD, 18))
-            self.bg.paste(mark, ((self.W - mark.width) // 2, 1600), mark)
         self._edges = _edges_overlay(ww, wh)
-        self._marks = _corner_marks(ww, wh) if key == "h" else None
         self._vig = _vignette(self.W, self.H)
         self.scenes = [_SceneArt(g, a["scene"], i, self.W) for i, a in enumerate(tl.scenes)]
         self.end_items = _endcard(g, cfg["brand"], self.W)
@@ -335,8 +300,6 @@ class Layout:
         canvas = self.bg.copy()
         canvas.paste(self._photo(t, i), art.win)
         canvas.paste(self._edges[0], art.win, self._edges[1])
-        if self._marks:
-            canvas.paste(self._marks[0], art.win, self._marks[1])
         end = self.tl.endcard_start
         blit(canvas, self.badge, ease_out((t - 0.30) / 0.5) * (1 - ease_out((t - end + 0.45) / 0.30)))
         local = t - st["start"]
