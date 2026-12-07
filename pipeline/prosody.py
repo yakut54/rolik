@@ -1,0 +1,120 @@
+"""Интонация озвучки: правится только вопрос — остальное модель читает сама.
+
+У модели ровно одна мелодия на любую фразу: высоко в начале и длинный спуск,
+поэтому «Нужен сервис?» звучал утверждением. Здесь её собственный план тона
+правится минимально и только для предложений с «?» на конце: ударный гласный
+последнего слова поднимается и держится — слышен вопрос. План подаётся через
+родной вход модели (gt_pitch), поэтому готовый звук не сдвигается по высоте
+и не растягивается — голос остаётся своим.
+"""
+import re
+
+import numpy as np
+import torch
+
+VERSION = 3                      # версия режиссуры: изменилась — кэш озвучки пересобирается
+VOWELS = set("аееёиоуыэюя")
+_WORD = re.compile(r"[а-яёa-z][а-яёa-z+]*", re.IGNORECASE)
+_SILENT = set("~_|!,.:;?–…- ")
+PEAK = 5.0         # ударный гласный последнего слова вопроса, полутонов от средней высоты голоса
+POST = 1.5         # спад на каждый безударный гласный после него
+TAIL = -1.0        # лёгкий спад на согласных после последнего гласного
+RATE = 0.8         # ударный гласный удлинняется — подъём успевает прозвучать
+
+
+def _words(chars):
+    """Слова как списки номеров символов; '+' (знак ударения) в слово не входит."""
+    words, cur = [], []
+    for i, ch in enumerate(chars):
+        if ch.isalpha() or ch == "+":
+            cur.append(i)
+        elif cur:
+            words.append([j for j in cur if chars[j] != "+"])
+            cur = []
+    if cur:
+        words.append([j for j in cur if chars[j] != "+"])
+    return words
+
+
+def _question_plan(chars, predicted, coef):
+    """План вопроса: собственный план модели, где последнее слово поднимается.
+    Возвращает (тон для каждого символа, номер ударного гласного или None)."""
+    words = [w for w in _words(chars) if any(chars[j] in VOWELS for j in w)]
+    if not words:
+        return np.asarray(predicted, np.float64), None
+    idx = words[-1]
+    vs = [j for j in idx if chars[j] in VOWELS]
+    k = next((m for m, j in enumerate(vs) if chars[j - 1] == "+"), 0)   # '+' стоит перед ударным
+    s, pre, post = vs[k], vs[:k], vs[k + 1:]
+
+    def st_of(i):                       # план модели в полутонах от средней высоты голоса
+        return 12 * np.log2(1 + min(max(predicted[i] / coef, -0.5), 4.0))
+
+    anchor = max((i for i in range(idx[0]) if chars[i] in VOWELS), default=None)
+    start = st_of(anchor) if anchor is not None else (st_of(pre[0]) if pre else 0.0)
+    st = {anchor: start} if anchor is not None else {}
+    for m, j in enumerate(pre, 1):      # безударные до ударного: разгон к подъёму
+        st[j] = start + (PEAK - start) * m / (k + 1)
+    st[s] = PEAK
+    for m, j in enumerate(post, 1):     # после ударного высота держится
+        st[j] = PEAK - POST * m
+
+    def tone(x):
+        return coef * (2 ** (x / 12) - 1)
+
+    pitch = np.array(predicted, dtype=np.float64, copy=True)
+    touched = {j for j in st if j != anchor}
+    for j in touched:
+        pitch[j] = tone(min(max(st[j], -5.0), 5.5))
+    keys = sorted(st)
+    for a, b in zip(keys, keys[1:]):    # согласные между гласными скользят от тона к тону
+        for i in range(a + 1, b):
+            if chars[i] not in _SILENT:
+                pitch[i] = tone(st[a] + (st[b] - st[a]) * (i - a) / (b - a))
+    last = max(touched) if touched else keys[-1]
+    trail = [i for i in range(last + 1, len(chars)) if chars[i].isalpha()]
+    for m, i in enumerate(trail, 1):
+        pitch[i] = tone(st[last] + TAIL * m / len(trail))
+    return pitch, s
+
+
+def _question(model, text, speaker, sample_rate):
+    """Синтез вопроса: путь apply_tts до последнего шага, но с поднятым планом тона."""
+    package = model.packages[0]
+    speaker_ids, model_id = package.get_speakers(speaker)
+    sentences, _clean, breaks, rates, pitches, sp_ids = package.prepare_tts_model_input(
+        text, ssml=False, speaker_ids=speaker_ids)
+    if not package.q_model_unpacked:
+        torch._C._jit_set_profiling_mode(False)
+        package.unpack_q_model()
+        package.q_model_unpacked = True
+    with torch.no_grad():
+        sequence, symb_durs, durs_rate, pitch_coefs = package.merge_batch_model(
+            sentences, breaks, rates, pitches,
+            put_accent=True, put_stress_homo=True, put_yo=True, put_yo_homo=True, stress_single_vowel=True)
+        sequence, sp_ids = sequence.to(package.device), sp_ids.to(package.device)
+        core = package.models[model_id]
+        chars = "".join(package.id_to_symbol[i] for i in sequence[0].tolist())
+        predicted = core.pitch_predictor(sequence, sp_ids, None, 1.0)[0, 0].cpu().numpy()
+        pitch, s = _question_plan(chars, predicted, float(core.mean_std_coef[sp_ids]))
+        durs_rate = durs_rate.clone()
+        if s is not None:
+            durs_rate.view(-1)[s] = RATE
+        out, _out_add = core(sequence=sequence, speaker_ids=sp_ids, sr=sample_rate,
+                             symb_durs=symb_durs, durs_rate=durs_rate.to(package.device),
+                             pitch_coefs=pitch_coefs.to(package.device),
+                             gt_pitch=torch.tensor(pitch, dtype=torch.float32).view(1, 1, len(chars)),
+                             device=str(package.device))
+    if type(out) == tuple:
+        out = package.wrapped_jit_v(out, sample_rate)
+    return out.to("cpu")[0]
+
+
+def speak(model, text, speaker, sample_rate=48000):
+    """Синтезирует одно предложение. Вопрос (заканчивается на «?») — с подъёмом,
+    остальное — собственная мелодия модели; возвращает звук (numpy float32)."""
+    if text.rstrip().endswith("?"):
+        out = _question(model, text, speaker, sample_rate)
+    else:
+        out = model.apply_tts(text=text, speaker=speaker, sample_rate=sample_rate)
+    return np.asarray(out.detach().cpu().numpy(), dtype=np.float32).reshape(-1)
