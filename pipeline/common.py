@@ -1,6 +1,7 @@
 """Общее для всех этапов: пути, ffmpeg, шрифты, текст, фото, математика движения."""
 import math
 import os
+import re
 import subprocess
 
 import numpy as np
@@ -71,11 +72,12 @@ def text_width(fnt, text, tracking=0.0):
 
 
 def wrap(text, fnt, max_width, tracking=0.0):
-    """Перенос по словам; «\\n» в тексте — обязательный перенос."""
+    """Перенос по словам; «\\n» в тексте — обязательный перенос.
+    Неразрывный пробел (\\u00A0) склеивает слова: «ШОССЕЙНАЯ,\\u00A029» не разорвёт строку."""
     lines = []
     for para in text.split("\n"):
         cur = ""
-        for word in para.split():
+        for word in (w for w in re.split(r"[ \t]+", para) if w):
             trial = f"{cur} {word}".strip()
             if not cur or text_width(fnt, trial, tracking) <= max_width:
                 cur = trial
@@ -130,14 +132,14 @@ class Layer:
         return self.rgb.size[1]
 
 
-def blit(frame, layer, opacity=1.0, dy=0):
+def blit(frame, layer, opacity=1.0, dy=0, dx=0):
     if opacity <= 0.004:
         return
     if opacity >= 0.996:
         mask = Image.fromarray(layer.alpha)
     else:
         mask = Image.fromarray((np.arange(256) * opacity).astype(np.uint8)[layer.alpha])
-    frame.paste(layer.rgb, (layer.x, layer.y + int(round(dy))), mask)
+    frame.paste(layer.rgb, (layer.x + int(round(dx)), layer.y + int(round(dy))), mask)
 
 
 # ---------------------------------------------------------------- фото
