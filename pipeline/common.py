@@ -71,9 +71,15 @@ def text_width(fnt, text, tracking=0.0):
     return fnt.getlength(text) + tracking * max(len(text) - 1, 0)
 
 
+DANGLE = {"в", "и", "с", "к", "у", "о", "а", "на", "от", "до", "за", "по",
+          "из", "не", "у", "же", "бы", "для", "при", "про", "над", "под"}
+
+
 def wrap(text, fnt, max_width, tracking=0.0):
     """Перенос по словам; «\\n» в тексте — обязательный перенос.
-    Неразрывный пробел (\\u00A0) склеивает слова: «ШОССЕЙНАЯ,\\u00A029» не разорвёт строку."""
+    Неразрывный пробел (\\u00A0) склеивает слова: «ШОССЕЙНАЯ,\\u00A029» не разорвёт строку.
+    Правило русской типографики: строка не кончается предлогом или союзом —
+    «в», «и», «от» уезжают вниз вместе со следующим словом."""
     lines = []
     for para in text.split("\n"):
         cur = ""
@@ -86,7 +92,33 @@ def wrap(text, fnt, max_width, tracking=0.0):
                 cur = word
         if cur:
             lines.append(cur)
-    return lines
+    i = 0
+    while i < len(lines) - 1:                        # висячий предлог — вниз к своему слову
+        w = lines[i].rstrip().split(" ")
+        if not w or not w[-1]:
+            i += 1
+            continue
+        last = w[-1].lower().strip(",.;:!?")
+        if last in DANGLE:                           # «в», «и», «от» не кончают строку
+            if len(w) > 1:
+                lines[i] = " ".join(w[:-1])
+                lines[i + 1] = w[-1] + " " + lines[i + 1]
+            else:
+                lines.pop(i)                         # предлог один на строке — строка схлопывается
+                lines[i] = w[0] + " " + lines[i]
+            continue                                 # строка могла закончиться новым висяком
+        if last == "·":                              # точка-разделитель на краю строки не нужна:
+            if len(w) > 1:                           # разрыв строки сам разделяет элементы
+                lines[i] = " ".join(w[:-1])
+            else:
+                lines.pop(i)
+            continue
+        i += 1
+    for j in range(len(lines)):                      # …и не начинает строку: «· HOWO» → «HOWO»
+        w = lines[j].split(" ")
+        if w and w[0] == "·":
+            lines[j] = " ".join(w[1:])
+    return [ln for ln in lines if ln.strip()]
 
 
 def text_layer(lines, kind, size, color, line_h=None, tracking=0.0, align="center"):
