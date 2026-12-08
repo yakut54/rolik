@@ -3,8 +3,10 @@
 Модель и models.yml уже лежат в кэше torch.hub, поэтому загрузчик никуда не
 обращается по сети; путь до кэша подаётся в torch.hub явно (source="local").
 
-Голос синтезируется в естественной высоте и темпе — без pitch-shift и
-time-stretch (rubberband): именно они давали «растянутый» звук ранних версий.
+Голос синтезируется в естественной высоте — без pitch-shift и time-stretch
+(rubberband): именно они давали «растянутый» звук ранних версий. Темп задаётся
+родным коэффициентом длительностей модели (voice.rate, см. prosody.py):
+durs_rate < 1 удлиняет, > 1 ускоряет; высота и тембр не меняются.
 Единственная правка интонации — вопрос (см. prosody.py): подъём подаётся
 модели её же планом тона, а не обработкой звука.
 Обработка — только эквализация (убрать гул, добавить разборчивости) и
@@ -64,8 +66,21 @@ def _sentences(text):
     return [p for p in re.split(r"(?<=[.!?…])\s+", text.strip()) if p]
 
 
+def _rate(v):
+    """Темп речи из content.json: 1.0 — как читает модель, > 1 — быстрее.
+    Битое или выходящее за разумные пределы значение должно останавливать сборку,
+    а не молча давать невнятную речь."""
+    try:
+        rate = float(v.get("rate", 1.0))
+    except (TypeError, ValueError):
+        raise RuntimeError(f"voice.rate={v.get('rate')!r}: нужно число от 0.8 до 1.5")
+    if not 0.8 <= rate <= 1.5:
+        raise RuntimeError(f"voice.rate={rate}: допустимо от 0.8 до 1.5 (1.0 — темп модели)")
+    return rate
+
+
 def _synthesize(text, v):
-    return prosody.speak(_load(v), text, v["speaker"], SR)
+    return prosody.speak(_load(v), text, v["speaker"], SR, _rate(v))
 
 
 def _fade(y, n):
@@ -105,7 +120,7 @@ def _process(x):
 def voice_line(scene_id, text, v):
     """Озвучивает фразу сцены (кэш в build/voice по тексту, спикеру, обработке и версии интонации)."""
     key = hashlib.md5("|".join((text, v["package"], v["speaker"], VOICE_CHAIN, str(v["pause"]),
-                                f"prosody{prosody.VERSION}")).encode("utf-8")).hexdigest()[:12]
+                                f"rate{_rate(v)}", f"prosody{prosody.VERSION}")).encode("utf-8")).hexdigest()[:12]
     cache_dir = os.path.join(BUILD, "voice")
     os.makedirs(cache_dir, exist_ok=True)
     wav = os.path.join(cache_dir, f"{scene_id}_{key}.wav")

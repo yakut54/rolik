@@ -1,4 +1,4 @@
-"""Интонация озвучки: правится только вопрос — остальное модель читает сама.
+"""Интонация и темп озвучки: правится только вопрос и общая скорость речи.
 
 У модели ровно одна мелодия на любую фразу: высоко в начале и длинный спуск,
 поэтому «Нужен сервис?» звучал утверждением. Здесь её собственный план тона
@@ -6,13 +6,18 @@
 последнего слова поднимается и держится — слышен вопрос. План подаётся через
 родной вход модели (gt_pitch), поэтому готовый звук не сдвигается по высоте
 и не растягивается — голос остаётся своим.
+
+Темп задаётся родным коэффициентом длительностей модели (durs_rate), а не
+time-stretch: длительности режутся до синтеза, высота и тембр не меняются.
+Множитель один для всей фразы, поэтому относительная ритмика (ударения,
+долгота ударного гласного в вопросе) сохраняется.
 """
 import re
 
 import numpy as np
 import torch
 
-VERSION = 3                      # версия режиссуры: изменилась — кэш озвучки пересобирается
+VERSION = 4                      # версия режиссуры: изменилась — кэш озвучки пересобирается
 VOWELS = set("аееёиоуыэюя")
 _WORD = re.compile(r"[а-яёa-z][а-яёa-z+]*", re.IGNORECASE)
 _SILENT = set("~_|!,.:;?–…- ")
@@ -78,8 +83,9 @@ def _question_plan(chars, predicted, coef):
     return pitch, s
 
 
-def _question(model, text, speaker, sample_rate):
-    """Синтез вопроса: путь apply_tts до последнего шага, но с поднятым планом тона."""
+def _render(model, text, speaker, sample_rate, rate, question):
+    """Синтез одного предложения: путь apply_tts целиком, но со своим темпом и,
+    для вопроса, с поднятым планом тона на ударном гласном последнего слова."""
     package = model.packages[0]
     speaker_ids, model_id = package.get_speakers(speaker)
     sentences, _clean, breaks, rates, pitches, sp_ids = package.prepare_tts_model_input(
@@ -94,27 +100,29 @@ def _question(model, text, speaker, sample_rate):
             put_accent=True, put_stress_homo=True, put_yo=True, put_yo_homo=True, stress_single_vowel=True)
         sequence, sp_ids = sequence.to(package.device), sp_ids.to(package.device)
         core = package.models[model_id]
-        chars = "".join(package.id_to_symbol[i] for i in sequence[0].tolist())
-        predicted = core.pitch_predictor(sequence, sp_ids, None, 1.0)[0, 0].cpu().numpy()
-        pitch, s = _question_plan(chars, predicted, float(core.mean_std_coef[sp_ids]))
         durs_rate = durs_rate.clone()
-        if s is not None:
-            durs_rate.view(-1)[s] = RATE
-        out, _out_add = core(sequence=sequence, speaker_ids=sp_ids, sr=sample_rate,
-                             symb_durs=symb_durs, durs_rate=durs_rate.to(package.device),
-                             pitch_coefs=pitch_coefs.to(package.device),
-                             gt_pitch=torch.tensor(pitch, dtype=torch.float32).view(1, 1, len(chars)),
-                             device=str(package.device))
+        args = dict(sequence=sequence, speaker_ids=sp_ids, sr=sample_rate, symb_durs=symb_durs,
+                    pitch_coefs=pitch_coefs.to(package.device), device=str(package.device))
+        if question:
+            chars = "".join(package.id_to_symbol[i] for i in sequence[0].tolist())
+            predicted = core.pitch_predictor(sequence, sp_ids, None, 1.0)[0, 0].cpu().numpy()
+            pitch, s = _question_plan(chars, predicted, float(core.mean_std_coef[sp_ids]))
+            if s is not None:
+                durs_rate.view(-1)[s] = RATE
+            args["gt_pitch"] = torch.tensor(pitch, dtype=torch.float32).view(1, 1, len(chars))
+        if rate != 1.0:
+            durs_rate = durs_rate * rate
+        args["durs_rate"] = durs_rate.to(package.device)
+        out, _out_add = core(**args)
     if type(out) == tuple:
         out = package.wrapped_jit_v(out, sample_rate)
-    return out.to("cpu")[0]
-
-
-def speak(model, text, speaker, sample_rate=48000):
-    """Синтезирует одно предложение. Вопрос (заканчивается на «?») — с подъёмом,
-    остальное — собственная мелодия модели; возвращает звук (numpy float32)."""
-    if text.rstrip().endswith("?"):
-        out = _question(model, text, speaker, sample_rate)
-    else:
-        out = model.apply_tts(text=text, speaker=speaker, sample_rate=sample_rate)
     return np.asarray(out.detach().cpu().numpy(), dtype=np.float32).reshape(-1)
+
+
+def speak(model, text, speaker, sample_rate=48000, rate=1.0):
+    """Синтезирует одно предложение. Вопрос (кончается на «?») — с подъёмом,
+    остальное — собственной мелодией модели. rate > 1 быстрее, < 1 медленнее;
+    меняются только длительности, высота и тембр остаются своими."""
+    if not 0.8 <= rate <= 1.5:
+        raise ValueError(f"voice.rate={rate}: допустимо 0.8–1.5")
+    return _render(model, text, speaker, sample_rate, rate, text.rstrip().endswith("?"))
