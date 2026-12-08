@@ -160,7 +160,9 @@ def _fit(text, kind, sizes, max_w, max_lines, max_h, lh, tracking=0):
 
 def _scene_layers(g, scene, first, W):
     """Блок сцены: акцентная черта, заголовок, подзаголовок — крупно, но строго внутри своей зоны.
-    Возвращает (слои, типы) — тип задаёт анимацию: черта вырастает вширь, текст приходит каскадом."""
+    Возвращает (слои, типы) — тип задаёт анимацию: черта вырастает вширь, текст приходит каскадом.
+    lh у сцены можно переопределить в content.json (поле «lh») — иначе берётся из геометрии формата."""
+    lh = scene.get("lh", g["lh"])
     tw = g["text_w"]
     zone = g["zone_h"] if "zone_h" in g else g["block_bottom"] - g["block_top"]
     sub_size, sub_lines = _fit(scene["subtitle"], "regular", (g["sub"], g["sub"] - 4, g["sub"] - 8),
@@ -168,8 +170,8 @@ def _scene_layers(g, scene, first, W):
     sub_h = len(sub_lines) * round(sub_size * 1.3)
     fixed = sub_h + g["gap2"] + (8 + g["gap1"] if g["kicker"] else 0)
     size, lines = _fit(scene["title"], "display", g["hook_sizes"] if first else g["title_sizes"],
-                       tw, g["title_lines"], zone - fixed, g["lh"], 2)
-    total = fixed + len(lines) * round(size * g["lh"])
+                       tw, g["title_lines"], zone - fixed, lh, 2)
+    total = fixed + len(lines) * round(size * lh)
     if "block_cy" in g:      # широкая панель: блок по центру; узкая — сверху, заголовок всегда на одном месте
         y = g["block_cy"] - total / 2
     else:
@@ -178,7 +180,7 @@ def _scene_layers(g, scene, first, W):
     if g["kicker"]:
         items.append((Image.new("RGBA", (g["kicker"], 8), (*GOLD, 255)), g["gap1"], "bar"))
     items += [
-        (text_layer(lines, "display", size, GOLD if first else WHITE, round(size * g["lh"]), 2, g["align"]),
+        (text_layer(lines, "display", size, GOLD if first else WHITE, round(size * lh), 2, g["align"]),
          g["gap2"], "text"),
         (text_layer(sub_lines, "regular", sub_size, INK if first else MUTED, round(sub_size * 1.3), 0, g["align"]),
          0, "text"),
