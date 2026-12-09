@@ -60,6 +60,7 @@
       "title": "ОФИЦИАЛЬНЫЙ ДИЛЕР SITRAK",
       "subtitle": "Сервис грузовой техники",
       "photo": "certificate.png",
+      "card": true,
       "center": [0.5, 0.5],
       "focus": [0.5, 0.5]
     },
@@ -75,7 +76,7 @@
     {
       "id": "capacity",
       "voice": "Т+ёплый рем+онтный цех, б+ольше т+ысячи квадр+атных м+етров. Обсл+уживаем до девят+и маш+ин в день.",
-      "title": "ТЁПЛЫЙ ЦЕХ 1000+ М²",
+      "title": "ТЁПЛЫЙ ЦЕХ\n1000+ М²",
       "subtitle": "До 9 машин в день",
       "photo": "bus_hall.png",
       "center": [0.5, 0.5],
@@ -106,13 +107,13 @@
       "subtitle": "Агрегаты в заводской упаковке",
       "video": "assets/clips/delivery_start.mp4",
       "center": [0.5, 0.5],
-      "lift": 1.12
+      "lift": 1.18
     },
     {
       "id": "fleet",
       "voice": "Ситр+ак и х+ово — тягач+и, самосв+алы и авт+обусы.",
-      "title": "SITRAK · HOWO\nАВТОБУСЫ",
-      "subtitle": "Тягачи · Самосвалы",
+      "title": "SITRAK · HOWO",
+      "subtitle": "Тягачи · Самосвалы · Автобусы",
       "photo": "fleet_hall.jpg",
       "center": [0.5, 0.5],
       "focus": [0.5, 0.5]

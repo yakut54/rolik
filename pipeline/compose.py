@@ -1,8 +1,10 @@
 """Композиция кадра для двух форматов: 16:9 и 9:16.
 
-Правило одно: фотография живёт в своём окне, текст — на отдельной тёмной панели.
-Они не пересекаются, поэтому заголовки читаются на любом снимке, и субтитры
-не нужны: заголовок сцены и есть текст на экране.
+Язык один: один сильный визуал на весь кадр, текст поверх мягкого скрима.
+Фото или видео заполняет кадр целиком; затемнение слева (16:9) или снизу (9:16)
+держит читаемость заголовка. Документ (сертификат) подаётся карточкой на
+размытой подложке — текст поверх документа не кладётся, иначе получается
+«текст на тексте».
 
 Для вертикали учтены «опасные зоны» интерфейсов Reels / Shorts / VK Клипов
 (верх ~250 px и низ ~480 px перекрываются кнопками) — весь текст внутри.
@@ -13,8 +15,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from . import video
-from .common import (ASSETS, GOLD, INK, MUTED, ROOT, WHITE, Layer, blit, clamp01,
-                     ease_out, font, load_photo, text_layer, text_width, wrap)
+from .common import (ACCENT, ASSETS, GOLD, INK, MUTED, ROOT, WHITE, Layer, blit,
+                     clamp01, ease_out, font, load_photo, text_layer, text_width, wrap)
 
 ZOOM = 1.08            # наезд камеры за сцену
 XF = 0.45              # перекрёстное растворение фотографий, с
@@ -28,26 +30,29 @@ END_ANIM, END_RISE = 0.45, 28
 FADE_OUT = 0.4
 
 NAVY_TOP, NAVY_BOTTOM = (13, 24, 50), (7, 10, 20)
+SCRIM = (6, 10, 22)
 
 
 def _geometry(key):
-    """Где что стоит. Для сцены: окно фото, плашка, зона текста и кегли."""
+    """Где что стоит. Кадр теперь один: фото/видео на всю площадь, текст поверх."""
     if key == "h":
         return dict(
-            win=(0, 0, 1010, 1080), badge_size=24,
-            badge=lambda w: (1100, 84),
-            text_x=1100, text_w=730, align="left", block_cy=592, zone_h=700,
-            title_sizes=(104, 96, 88, 80, 72, 64, 56, 48), title_lines=3,
-            hook_sizes=(150, 136, 124, 112, 100, 92, 84),
-            lh=1.10, kicker=88, gap1=30, gap2=24, sub=38, sub_lines=2,
+            win=(0, 0, 1920, 1080), badge_size=24,
+            badge=lambda w: (130, 84),
+            text_x=130, text_w=1120, align="left", block_cy=560, zone_h=780,
+            title_sizes=(116, 108, 100, 92, 84, 76, 68, 60), title_lines=3,
+            hook_sizes=(168, 156, 144, 132, 120, 108, 96),
+            lh=1.10, kicker=88, gap1=30, gap2=24, sub=40, sub_lines=2,
+            card_h=800, card_margin=130,
         )
     return dict(
-        win=(0, 0, 1080, 840), badge_size=26,
-        badge=lambda w: ((1080 - w) / 2, 884),
-        text_x=0, text_w=940, align="center", block_top=962, block_bottom=1436,
-        title_sizes=(120, 112, 104, 96, 88, 80, 72, 64), title_lines=3,
+        win=(0, 0, 1080, 1920), badge_size=26,
+        badge=lambda w: ((1080 - w) / 2, 250),
+        text_x=0, text_w=920, align="center", anchor_bottom=1400, zone_h=820,
+        title_sizes=(116, 108, 100, 92, 84, 76, 68, 60), title_lines=3,
         hook_sizes=(168, 156, 144, 132, 120, 108, 96),
-        lh=1.08, kicker=88, gap1=22, gap2=22, sub=46, sub_lines=1,
+        lh=1.08, kicker=88, gap1=22, gap2=22, sub=46, sub_lines=2,
+        card_h=660, card_top=344,
     )
 
 
@@ -60,61 +65,9 @@ def _gradient(w, h, glow=None, seed=5):
         cx, cy, radius, strength = glow
         d = np.sqrt(((np.arange(w, dtype=np.float32) - cx) / radius)[None, :] ** 2
                     + ((np.arange(h, dtype=np.float32) - cy) / radius)[:, None] ** 2)
-        arr += np.array(GOLD, np.float32) * (np.clip(1 - d, 0, 1) ** 2 * strength)[..., None]
+        arr += np.array(ACCENT, np.float32) * (np.clip(1 - d, 0, 1) ** 2 * strength)[..., None]
     arr += np.random.default_rng(seed).integers(-2, 3, (h, w, 1), dtype=np.int16)
     return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
-
-
-def _endcard_bg(key, path, W, H, glow):
-    """Фон концовки: фото под тёмной вуалью — фактура цеха читается, текст поверх остаётся контрастным.
-    Нижняя треть дополнительно притемнена: там мелкий текст, а у фото в этом месте блики пола."""
-    img = load_photo(path, W / H, W).filter(ImageFilter.GaussianBlur(W // 300))
-    bg = np.asarray(Image.blend(img, _gradient(W, H, glow), 0.68), np.float32)
-    y = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
-    bg *= 1 - 0.5 * np.clip((y - 0.55) / 0.45, 0, 1) ** 1.6
-    return Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8))
-
-
-def _grid_overlay(W, H, step=90, alpha=13):
-    """Едва заметная инженерная сетка: панель выглядит спроектированной, а не однотонной."""
-    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov)
-    for x in range(step, W, step):
-        d.line([(x, 0), (x, H)], fill=(198, 218, 255, alpha))
-    for y in range(step, H, step):
-        d.line([(0, y), (W, y)], fill=(198, 218, 255, alpha))
-    return ov
-
-
-def _corner_marks(w, h, arm=34, thick=3, alpha=205):
-    """Уголки-визир поверх фото, как в видоискателе техники.
-    Только для 16:9: в вертикали фото снизу ограничено золотой чертой-разделителем,
-    и уголки слипаются с ней; верх вертикали перекрыт интерфейсом приложений."""
-    ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov)
-    c = (*GOLD, alpha)
-
-    def seg(x0, y0, x1, y1):
-        d.rectangle([min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)], fill=c)
-
-    seg(0, 0, arm, thick - 1)
-    seg(0, 0, thick - 1, arm)
-    seg(w - arm, 0, w - 1, thick - 1)
-    seg(w - thick, 0, w - 1, arm)
-    seg(0, h - thick, arm, h - 1)
-    seg(0, h - arm, thick - 1, h - 1)
-    seg(w - arm, h - thick, w - 1, h - 1)
-    seg(w - thick, h - arm, w - 1, h - 1)
-    return ov, ov.getchannel("A")
-
-
-def _edges_overlay(w, h, reach=90, peak=55):
-    """Притемнение к краям окна: фото получает глубину, взгляд держится в кадре."""
-    mx = np.clip(np.minimum(np.arange(w), w - 1 - np.arange(w)) / reach, 0, 1)
-    my = np.clip(np.minimum(np.arange(h), h - 1 - np.arange(h)) / reach, 0, 1)
-    m = np.maximum(1 - mx[None, :], 1 - my[:, None])
-    a = np.round(peak * m ** 1.4).astype(np.uint8)
-    return Image.new("RGB", (w, h), 0), Image.fromarray(a, "L")
 
 
 def _vignette(W, H, strength=0.13):
@@ -124,6 +77,23 @@ def _vignette(W, H, strength=0.13):
     d = np.sqrt(xx ** 2 + (yy * 0.92) ** 2)
     a = np.round(np.clip((d - 0.62) / 0.75, 0, 1) ** 1.7 * strength * 255).astype(np.uint8)
     return Image.new("RGB", (W, H), 0), Image.fromarray(a, "L")
+
+
+def _scrim(W, H, key):
+    """Затемнение под текстом: слева в 16:9, снизу в 9:16 (+ верх под плашку).
+    Наклон мягкий и длинный: на плоских поверхностях (небо, стены) короткий
+    градиент даёт видимую горизонтальную ступеньку поперёк кадра."""
+    if key == "h":
+        x = np.arange(W, dtype=np.float32)[None, :] / W
+        a = np.clip((0.86 - x) / 0.24, 0, 1) ** 1.2 * 0.80
+        a = np.broadcast_to(a, (H, W))
+    else:
+        y = np.arange(H, dtype=np.float32)[:, None] / H
+        low = np.clip((y - 0.32) / 0.22, 0, 1) ** 1.35 * 0.86
+        top = np.clip((0.18 - y) / 0.16, 0, 1) * 0.40
+        a = np.broadcast_to(np.maximum(low, top), (H, W))
+    overlay = Image.new("RGB", (W, H), SCRIM)
+    return overlay, Image.fromarray(np.round(a * 255).astype(np.uint8), "L")
 
 
 def _cool(img):
@@ -138,11 +108,22 @@ def _cool(img):
 
 
 def _badge(text, size):
-    label = text_layer([text], "bold", size, GOLD, tracking=4)
+    label = text_layer([text], "bold", size, ACCENT, tracking=4)
     img = Image.new("RGBA", (20 + label.width, label.height), (0, 0, 0, 0))
-    img.paste(Image.new("RGBA", (6, label.height), (*GOLD, 255)), (0, 0))
+    img.paste(Image.new("RGBA", (6, label.height), (*ACCENT, 255)), (0, 0))
     img.paste(label, (20, 0))
     return img
+
+
+def _badge_plate(badge, pad=(16, 11)):
+    """Плашка под бейдж: читается на любом, даже светлом фото."""
+    plate = Image.new("RGBA", (badge.width + 2 * pad[0], badge.height + 2 * pad[1]),
+                      (0, 0, 0, 0))
+    d = ImageDraw.Draw(plate)
+    d.rounded_rectangle([0, 0, plate.width - 1, plate.height - 1], radius=6,
+                        fill=(*SCRIM, 150))
+    plate.paste(badge, pad, badge)
+    return plate
 
 
 def _fit(text, kind, sizes, max_w, max_lines, max_h, lh, tracking=0):
@@ -159,28 +140,38 @@ def _fit(text, kind, sizes, max_w, max_lines, max_h, lh, tracking=0):
 
 
 def _scene_layers(g, scene, first, W):
-    """Блок сцены: акцентная черта, заголовок, подзаголовок — крупно, но строго внутри своей зоны.
+    """Блок сцены: акцентная черта, заголовок, подзаголовок — поверх скрима.
     Возвращает (слои, типы) — тип задаёт анимацию: черта вырастает вширь, текст приходит каскадом.
     lh у сцены можно переопределить в content.json (поле «lh») — иначе берётся из геометрии формата."""
     lh = scene.get("lh", g["lh"])
     tw = g["text_w"]
-    zone = g["zone_h"] if "zone_h" in g else g["block_bottom"] - g["block_top"]
+    zone = g["zone_h"]
     sub_size, sub_lines = _fit(scene["subtitle"], "regular", (g["sub"], g["sub"] - 4, g["sub"] - 8),
                                tw, g["sub_lines"], 10 ** 6, 1.3)
     sub_h = len(sub_lines) * round(sub_size * 1.3)
-    fixed = sub_h + g["gap2"] + (8 + g["gap1"] if g["kicker"] else 0)
+    fixed = sub_h + g["gap2"] + (8 + g["gap1"] if g["kicker"] and not first else 0)
     size, lines = _fit(scene["title"], "display", g["hook_sizes"] if first else g["title_sizes"],
                        tw, g["title_lines"], zone - fixed, lh, 2)
+    bar = g["kicker"] and not first
+    bar_gap = max(g["gap1"], round(size * 0.33)) if bar else 0
+    fixed = sub_h + g["gap2"] + (8 + bar_gap if bar else 0)
     total = fixed + len(lines) * round(size * lh)
-    if "block_cy" in g:      # широкая панель: блок по центру; узкая — сверху, заголовок всегда на одном месте
+    if "block_cy" in g:                 # широкая панель: блок по центру
         y = g["block_cy"] - total / 2
+    elif "anchor_bottom" in g:          # вертикаль: блок прижат к нижней границе безопасной зоны
+        y = g["anchor_bottom"] - total
     else:
         y = g["block_top"]
     items = []
-    if g["kicker"]:
-        items.append((Image.new("RGBA", (g["kicker"], 8), (*GOLD, 255)), g["gap1"], "bar"))
+    if g["kicker"] and not first:
+        # У хука заголовок уже набран акцентным цветом: черта над ним — второй акцент,
+        # она читается как случайный штрих. Просвет под чертой к тому же растёт вместе
+        # с кеглем: при фиксированных 30 px над крупным заголовком черта превращается
+        # в надстрочный знак над первой буквой.
+        items.append((Image.new("RGBA", (g["kicker"], 8), (*ACCENT, 255)),
+                      max(g["gap1"], round(size * 0.42)), "bar"))
     items += [
-        (text_layer(lines, "display", size, GOLD if first else WHITE, round(size * lh), 2, g["align"]),
+        (text_layer(lines, "display", size, ACCENT if first else WHITE, round(size * lh), 2, g["align"]),
          g["gap2"], "text"),
         (text_layer(sub_lines, "regular", sub_size, INK if first else MUTED, round(sub_size * 1.3), 0, g["align"]),
          0, "text"),
@@ -202,33 +193,70 @@ def _endcard(g, brand, W):
         items.append((Layer(img, x if left else (W - img.width) / 2, y), t))
 
     if left:
-        add([brand["dealer_label"]], "bold", 26, 150, 150, GOLD, 0.00, tracking=4)
-        add([brand["name"]], "display", 200, 188, 142, GOLD, 0.05)
+        add([brand["dealer_label"]], "bold", 26, 150, 150, ACCENT, 0.00, tracking=4)
+        add([brand["name"]], "display", 200, 188, 142, ACCENT, 0.05)
         add([brand["tagline"]], "bold", 30, 456, 152, INK, 0.25, tracking=4)
-        items.append((Layer(Image.new("RGBA", (160, 6), (*GOLD, 255)), 150, 520), 0.35))
+        items.append((Layer(Image.new("RGBA", (160, 6), (*ACCENT, 255)), 150, 520), 0.35))
         add([brand["cta"]], "bold", 46, 564, 150, WHITE, 0.45)
         add(brand["address_lines"], "regular", 38, 642, 150, INK, 0.55)
         add([brand["hours"]], "regular", 30, 706, 150, MUTED, 0.65)
-        add([brand["hours_note"]], "bold", 30, 754, 150, GOLD, 0.75)
+        add([brand["hours_note"]], "bold", 30, 754, 150, ACCENT, 0.75)
         add([brand["brands_line"]], "regular", 26, 860, 152, MUTED, 1.00, tracking=2)
-        add([brand["call_label"]], "bold", 26, 572, 1170, GOLD, 0.60, tracking=4)
+        add([brand["call_label"]], "bold", 26, 572, 1170, ACCENT, 0.60, tracking=4)
         add(brand["phones"], "bold", 62, 616, 1170, WHITE, 0.70, line_h=84)
         add([brand["slogan"]], "regular", 26, 806, 1170, INK, 1.10)
-        items.append((Layer(Image.new("RGBA", (8, 660), (*GOLD, 255)), 90, 150), 0.00))
+        items.append((Layer(Image.new("RGBA", (8, 660), (*ACCENT, 255)), 90, 150), 0.00))
     else:
-        add([brand["dealer_label"]], "bold", 28, 365, 0, GOLD, 0.00, tracking=4)
-        add([brand["name"]], "display", 190, 413, 0, GOLD, 0.05)
+        add([brand["dealer_label"]], "bold", 28, 365, 0, ACCENT, 0.00, tracking=4)
+        add([brand["name"]], "display", 190, 413, 0, ACCENT, 0.05)
         add([brand["tagline"]], "bold", 28, 625, 0, INK, 0.25, tracking=4)
-        items.append((Layer(Image.new("RGBA", (160, 6), (*GOLD, 255)), (W - 160) / 2, 691), 0.35))
+        items.append((Layer(Image.new("RGBA", (160, 6), (*ACCENT, 255)), (W - 160) / 2, 691), 0.35))
         add([brand["cta"]], "bold", 54, 733, 0, WHITE, 0.45)
         add(brand["address_lines"], "regular", 40, 815, 0, INK, 0.55)
         add([brand["hours"]], "regular", 32, 885, 0, MUTED, 0.65)
-        add([brand["hours_note"]], "bold", 34, 935, 0, GOLD, 0.75)
-        add([brand["call_label"]], "bold", 28, 1015, 0, GOLD, 0.85, tracking=4)
+        add([brand["hours_note"]], "bold", 34, 935, 0, ACCENT, 0.75)
+        add([brand["call_label"]], "bold", 28, 1015, 0, ACCENT, 0.85, tracking=4)
         add(brand["phones"], "bold", 64, 1063, 0, WHITE, 0.95, line_h=88)
         add([brand["slogan"]], "regular", 32, 1237, 0, INK, 1.15)
         add([brand["brands_line"]], "regular", 26, 1305, 0, MUTED, 1.30, tracking=2)
     return items
+
+
+def _endcard_bg(key, path, W, H, glow):
+    """Фон концовки: фото под тёмной вуалью — фактура цеха читается, текст поверх остаётся контрастным.
+    Нижняя треть дополнительно притемнена: там мелкий текст, а у фото в этом месте блики пола."""
+    img = load_photo(path, W / H, W).filter(ImageFilter.GaussianBlur(W // 300))
+    bg = np.asarray(Image.blend(img, _gradient(W, H, glow), 0.68), np.float32)
+    y = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+    bg *= 1 - 0.5 * np.clip((y - 0.55) / 0.45, 0, 1) ** 1.6
+    return Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8))
+
+
+def _card_backdrop(path, W, H, center, glow):
+    """Подложка под карточку документа: сильно размытое фото, смешанное с фирменным
+    нейви. Вуаль слабее, чем у сцен: иначе фон уходит в ровный чёрный и документ
+    «висит в пустоте» — белая карточка на чёрном не читается как предмет."""
+    img = load_photo(path, W / H, W, center).filter(
+        ImageFilter.GaussianBlur(max(W, H) // 40))
+    a = np.asarray(img, np.float32)
+    g = np.asarray(_gradient(W, H, glow), np.float32)
+    a = a * 0.45 + g * 0.55
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def _card_art(path, height):
+    """Сам документ: чёткая карточка с тенью, вписанная по высоте без обрезки."""
+    src = Image.open(path).convert("RGB")
+    w = round(src.width * height / src.height)
+    card = src.resize((w, height), Image.Resampling.LANCZOS)
+    card = card.filter(ImageFilter.UnsharpMask(radius=1.0, percent=45, threshold=2))
+    pad, blur = 64, 28
+    plate = Image.new("RGBA", (w + 2 * pad, height + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", plate.size, (0, 0, 0, 0))
+    shadow.paste(Image.new("RGBA", (w, height), (0, 0, 0, 155)), (pad, pad))
+    plate = Image.alpha_composite(plate, shadow.filter(ImageFilter.GaussianBlur(blur)))
+    plate.paste(card, (pad, pad))
+    return plate, w, pad
 
 
 def _lift(img, k=1.0):
@@ -240,36 +268,62 @@ def _lift(img, k=1.0):
 
 
 class _SceneArt:
-    """Всё заранее подготовленное для одной сцены: фото или клип в рабочем
-    разрешении и слои текста. Сцена имеет либо «photo», либо «video»."""
+    """Всё заранее подготовленное для одной сцены: фото или клип на весь кадр,
+    при необходимости — карточка документа, и слои текста."""
 
-    def __init__(self, g, scene, index, W):
+    def __init__(self, g, scene, index, W, H, key):
         wx, wy, ww, wh = g["win"]
         self.win = (wx, wy)
         self.size = (ww, wh)
         self.focus = scene.get("focus", (0.5, 0.5))
         self.push_in = index % 2 == 0
         self.lift = scene.get("lift", 1.0)
+        self.card = bool(scene.get("card"))
+        path = os.path.join(ASSETS, "photos", scene.get("photo", ""))
         if "video" in scene:
             self.video = video.load(os.path.join(ROOT, scene["video"]))
             self.work = None
             self.center = scene.get("center", (0.5, 0.5))
+            self.card_layer = None
         else:
             self.video = None
-            self.work = _cool(_lift(load_photo(os.path.join(ASSETS, "photos", scene["photo"]),
-                                               ww / wh, round(ww * ZOOM), scene.get("center")),
-                                    self.lift))
+            self.center = scene.get("center", (0.5, 0.5))
+            if self.card:
+                self.work = _card_backdrop(path, ww, wh, self.center,
+                                       ((1330, 300, 950, 0.10) if key == "h"
+                                        else (540, 700, 1100, 0.08)))
+                plate, cw, pad = _card_art(path, g["card_h"])
+                if key == "h":
+                    cx = W - g["card_margin"] - cw
+                    cy = (H - g["card_h"]) / 2
+                else:
+                    cx = (W - cw) / 2
+                    cy = g["card_top"]
+                self.card_layer = Layer(plate, cx - pad, cy - pad)
+            else:
+                self.card_layer = None
+                self.work = _cool(_lift(load_photo(path, ww / wh, round(ww * ZOOM),
+                                                   self.center), self.lift))
         self.text, self.kinds = _scene_layers(g, scene, index == 0, W)
+        if self.card:
+            # Документ сам работает акцентом кадра: черта над заголовком лишняя,
+            # а в вертикали ещё и упирается в нижний край карточки.
+            keep = [n for n, k in enumerate(self.kinds) if k != "bar"]
+            self.text = [self.text[n] for n in keep]
+            self.kinds = [self.kinds[n] for n in keep]
 
     def photo(self, u):
-        """Кадр окна на момент u (0..1). Фото: наезд на точку focus (или отъезд)
-        и лёгкий панорамный дрейф. Видео: клип растянут на всю сцену, без наезда —
-        у живой съёмки есть собственное движение, вторая камера его укачивает."""
+        """Кадр на момент u (0..1). Фото: наезд на точку focus (или отъезд) и лёгкий
+        панорамный дрейф. Видео: клип растянут на всю сцену, без наезда.
+        Карточка документа: статичная подложка, камера не ходит."""
+        if self.card:
+            return self.work
         if self.video is not None:
             fps, w, h, frames = self.video
             img = video.frame(self.video, clamp01(u) * (len(frames) - 1) / fps)
             ww, wh = self.size
-            cw, ch = min(w, h * ww / wh), min(w, h * ww / wh) * wh / ww
+            cw = min(w, h * ww / wh)
+            ch = cw * wh / ww
             cx, cy = self.center
             x0 = min(max(cx * w - cw / 2, 0.0), w - cw)
             y0 = min(max(cy * h - ch / 2, 0.0), h - ch)
@@ -294,20 +348,13 @@ class Layout:
         self.key, self.tl = key, tl
         self.W, self.H = (1920, 1080) if key == "h" else (1080, 1920)
         g = self.g = _geometry(key)
-        wx, wy, ww, wh = g["win"]
-        self.bg = Image.alpha_composite(_gradient(self.W, self.H).convert("RGBA"),
-                                        _grid_overlay(self.W, self.H)).convert("RGB")
-        draw = ImageDraw.Draw(self.bg)
-        draw.rectangle([wx, wy + wh, wx + ww, wy + wh + 3] if key == "v" else [wx + ww, wy, wx + ww + 3, wy + wh], fill=GOLD)
-        badge = _badge(cfg["brand"]["badge"], g["badge_size"])
-        self.badge = Layer(badge, *g["badge"](badge.width))
-        if key == "v":  # водяной знак в зоне, которую перекрывает интерфейс приложений
-            mark = text_layer([cfg["brand"]["name"]], "display", 300, (*GOLD, 18))
-            self.bg.paste(mark, ((self.W - mark.width) // 2, 1600), mark)
-        self._edges = _edges_overlay(ww, wh)
-        self._marks = _corner_marks(ww, wh) if key == "h" else None
+        self.bg = _gradient(self.W, self.H)
+        self._scrim = _scrim(self.W, self.H, key)
         self._vig = _vignette(self.W, self.H)
-        self.scenes = [_SceneArt(g, a["scene"], i, self.W) for i, a in enumerate(tl.scenes)]
+        badge = _badge_plate(_badge(cfg["brand"]["badge"], g["badge_size"]))
+        self.badge = Layer(badge, *g["badge"](badge.width))
+        self.scenes = [_SceneArt(g, a["scene"], i, self.W, self.H, key)
+                       for i, a in enumerate(tl.scenes)]
         self.end_items = _endcard(g, cfg["brand"], self.W)
         glow = (1330, 300, 950, 0.10) if key == "h" else (540, 700, 1100, 0.08)
         photo = cfg["brand"].get("endcard_photo")
@@ -318,7 +365,7 @@ class Layout:
     # ------------------------------------------------------------- части кадра
 
     def _photo(self, t, i):
-        """Окно фотографии: у склейки два соседних кадра растворяются друг в друге за XF."""
+        """Кадр сцены: у склейки два соседних кадра растворяются друг в друге за XF."""
         starts = self.tl.starts
 
         def frame_at(j):
@@ -336,12 +383,13 @@ class Layout:
         st, art = self.tl.scenes[i], self.scenes[i]
         canvas = self.bg.copy()
         canvas.paste(self._photo(t, i), art.win)
-        canvas.paste(self._edges[0], art.win, self._edges[1])
-        if self._marks:
-            canvas.paste(self._marks[0], art.win, self._marks[1])
+        canvas.paste(self._scrim[0], (0, 0), self._scrim[1])
+        local = t - st["start"]
+        if art.card_layer is not None:       # документ: карточка проявляется и чуть поднимается
+            e = ease_out((local - 0.05) / 0.5)
+            blit(canvas, art.card_layer, e, (1 - e) * END_RISE)
         end = self.tl.endcard_start
         blit(canvas, self.badge, ease_out((t - 0.30) / 0.5) * (1 - ease_out((t - end + 0.45) / 0.30)))
-        local = t - st["start"]
         base, dur = (0.04, 0.30) if i == 0 else (TEXT_IN, TEXT_IN_DUR)
         out = ease_out((local - st["dur"] + TEXT_OUT_PRE) / TEXT_OUT_DUR)
         if out < 1:
@@ -352,7 +400,7 @@ class Layout:
                 if kind == "bar":            # акцентная черта вырастает в ширину
                     w = max(int(round(layer.width * e)), 1)
                     x = layer.x if self.g["align"] == "left" else layer.x + (layer.width - w) / 2
-                    bar = Layer(Image.new("RGBA", (w, layer.height), (*GOLD, 255)), x, layer.y)
+                    bar = Layer(Image.new("RGBA", (w, layer.height), (*ACCENT, 255)), x, layer.y)
                     blit(canvas, bar, min(e * (1 - out) * 1.6, 1.0))
                 else:                        # текст: подъём и выезд к месту, элементы — каскадом
                     dx = (1 - e) * -TEXT_DRIFT if self.g["align"] == "left" else 0.0

@@ -18,6 +18,7 @@ FONT_FILE = os.path.join(ASSETS, "fonts", "bahnschrift.ttf")
 FONTS = {"display": 700, "bold": 600, "regular": 400}
 
 GOLD = (255, 210, 0)
+ACCENT = (232, 186, 64)     # сцены: приглушённый латунный; концовка остаётся на GOLD
 WHITE = (245, 248, 252)
 INK = (226, 233, 242)
 MUTED = (190, 200, 216)
