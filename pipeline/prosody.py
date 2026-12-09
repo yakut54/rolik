@@ -17,7 +17,7 @@ import re
 import numpy as np
 import torch
 
-VERSION = 4                      # версия режиссуры: изменилась — кэш озвучки пересобирается
+VERSION = 5                      # версия режиссуры: изменилась — кэш озвучки пересобирается
 VOWELS = set("аееёиоуыэюя")
 _WORD = re.compile(r"[а-яёa-z][а-яёa-z+]*", re.IGNORECASE)
 _SILENT = set("~_|!,.:;?–…- ")
@@ -83,13 +83,17 @@ def _question_plan(chars, predicted, coef):
     return pitch, s
 
 
-def _render(model, text, speaker, sample_rate, rate, question):
+def _render(model, text, speaker, sample_rate, rate, question, ssml=False):
     """Синтез одного предложения: путь apply_tts целиком, но со своим темпом и,
-    для вопроса, с поднятым планом тона на ударном гласном последнего слова."""
+    для вопроса, с поднятым планом тона на ударном гласном последнего слова.
+    Если ssml=True, разметка <prosody pitch> задаёт интонацию — gt_pitch
+    не перекрывается, и модель сохраняет свой естественный вопросный подъём."""
     package = model.packages[0]
     speaker_ids, model_id = package.get_speakers(speaker)
     sentences, _clean, breaks, rates, pitches, sp_ids = package.prepare_tts_model_input(
-        text, ssml=False, speaker_ids=speaker_ids)
+        text, ssml=ssml, speaker_ids=speaker_ids)
+    if ssml:
+        question = "".join(_clean).rstrip().endswith("?")
     if not package.q_model_unpacked:
         torch._C._jit_set_profiling_mode(False)
         package.unpack_q_model()
@@ -109,7 +113,8 @@ def _render(model, text, speaker, sample_rate, rate, question):
             pitch, s = _question_plan(chars, predicted, float(core.mean_std_coef[sp_ids]))
             if s is not None:
                 durs_rate.view(-1)[s] = RATE
-            args["gt_pitch"] = torch.tensor(pitch, dtype=torch.float32).view(1, 1, len(chars))
+            if not ssml:                     # SSML: план тона задаётся тегами <prosody>, модель
+                args["gt_pitch"] = torch.tensor(pitch, dtype=torch.float32).view(1, 1, len(chars))
         if rate != 1.0:
             durs_rate = durs_rate * rate
         args["durs_rate"] = durs_rate.to(package.device)
@@ -122,7 +127,9 @@ def _render(model, text, speaker, sample_rate, rate, question):
 def speak(model, text, speaker, sample_rate=48000, rate=1.0):
     """Синтезирует одно предложение. Вопрос (кончается на «?») — с подъёмом,
     остальное — собственной мелодией модели. rate > 1 быстрее, < 1 медленнее;
-    меняются только длительности, высота и тембр остаются своими."""
+    меняются только длительности, высота и тембр остаются своими.
+    Если текст начинается с <speak>, он передаётся модели как SSML."""
     if not 0.8 <= rate <= 1.5:
         raise ValueError(f"voice.rate={rate}: допустимо 0.8–1.5")
-    return _render(model, text, speaker, sample_rate, rate, text.rstrip().endswith("?"))
+    is_ssml = text.strip().startswith("<speak>")
+    return _render(model, text, speaker, sample_rate, rate, text.rstrip().endswith("?"), ssml=is_ssml)

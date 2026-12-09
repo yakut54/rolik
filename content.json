@@ -46,7 +46,7 @@
   "scenes": [
     {
       "id": "hook",
-      "voice": "Т+ехника вст+ала?",
+      "voice": "<speak><prosody pitch=\"high\">Т+ехника</prosody> <prosody pitch=\"low\">вст+ала?</prosody></speak>",
       "title": "ТЕХНИКА ВСТАЛА?",
       "lh": 0.94,
       "subtitle": "ТЯГАЧИ · САМОСВАЛЫ · АВТОБУСЫ",
